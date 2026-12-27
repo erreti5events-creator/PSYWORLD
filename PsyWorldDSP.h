@@ -186,6 +186,7 @@ struct Event
 {
     int64_t time = 0;
     float vel = 1, pitch = 0, decay = 1, cutoff = 1, pan = 0, start = 0, send = 0;
+    double dur = 0; // durata dello step in campioni (limita la rullata glitch)
     bool rev = false, glitch = false;
 };
 
@@ -193,7 +194,7 @@ struct Voice
 {
     bool on = false, kill = false, rev = false, glitch = false, filt = false;
     int buf = 0;
-    double pos = 0, rate = 1, startPos = 0, travel = 0, gLen = 1;
+    double pos = 0, rate = 1, startPos = 0, travel = 0, gLen = 1, gEnd = 1e18;
     float vel = 1, panL = 1, panR = 1, env = 1, envC = 1, fade = 0, send = 0, g = 1;
     float hold[2] {}; int holdCnt = 0;
     int64_t born = 0;
@@ -574,6 +575,7 @@ private:
             Event x = e;
             x.time = now + (int64_t) (delay + r * stepS / rat);
             x.vel = e.vel * (1.0f - 0.12f * (float) r);
+            x.dur = stepS / rat;
             events[nEvents++] = x;
         }
     }
@@ -606,6 +608,8 @@ private:
         if (v->filt) v->g = std::tan (kPi * clampf (200.0f * std::exp2 (e.cutoff * 6.6f), 20.0f, 0.45f * (float) sr) / (float) sr);
         v->glitch = e.glitch;
         v->gLen = std::max (24.0, kStutBeats[std::clamp (p.stutDiv, 0, 3)] * beatS);
+        // la rullata dura al massimo uno step: poi la voce si chiude (prima ripeteva all'infinito)
+        v->gEnd = v->rate * std::max (v->gLen * 2.0, e.dur > 0 ? e.dur : 0.25 * beatS);
         v->send = e.send;
     }
 
@@ -629,7 +633,10 @@ private:
         {
             const double u = std::fmod (v.travel, v.gLen);
             const double e = std::min (32.0, v.gLen * 0.2);
-            const float w = (float) std::min (1.0, std::min (u / e, (v.gLen - u) / e));
+            float w = (float) std::min (1.0, std::min (u / e, (v.gLen - u) / e));
+            const double left = v.gEnd - v.travel;
+            if (left <= 0) { v.on = false; return; }
+            w *= (float) std::min (1.0, left / (64.0 * v.rate)); // chiusura morbida a fine step
             l *= w; r *= w;
             if (++v.holdCnt >= 3) { v.holdCnt = 0; v.hold[0] = l; v.hold[1] = r; } // un po' di grana lo-fi
             l = std::round (v.hold[0] * 64.0f) / 64.0f; r = std::round (v.hold[1] * 64.0f) / 64.0f;
